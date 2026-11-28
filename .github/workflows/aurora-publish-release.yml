@@ -84,10 +84,13 @@ jobs:
             gh release upload "$TAG" "$name" --repo "$GITHUB_REPOSITORY"
           fi
           release=$(gh api "$api")
-          jq -e --arg name "$name" --arg url "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/$name" \
-            --arg digest "sha256:$APK_SHA256" --argjson size "$size" '
+          jq -e --arg name "$name" --arg digest "sha256:$APK_SHA256" --argjson size "$size" '
             .draft and (.assets | length == 1 and
-              (.[0] | .name == $name and .state == "uploaded" and .browser_download_url == $url
+              (.[0] | .name == $name and .state == "uploaded"
                 and .digest == $digest and .size == $size))
           ' <<< "$release" >/dev/null
           gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest
+          # GitHub assigns the tag-based download URL only after publishing the draft.
+          gh api "$api" | jq -e --arg url "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/$name" '
+            (.draft | not) and .assets[0].browser_download_url == $url
+          ' >/dev/null
