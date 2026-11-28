@@ -100,7 +100,7 @@ index fc59f10..e1ddb38 100644
                  : "For " + name + " only; these win over Settings > Advanced. Auto writes nothing. A change applies at the next start."), 6);
          EditText q = new EditText(a);
 -        q.setHint("Search a name, a symptom or DM_...");
-+        q.setHint(dev.nxnative.android.AuroraText.label(q.getContext(), "Search a name, a symptom or DM_..."));
++        q.setHint(AuroraText.label(a, "Search a name, a symptom or DM_..."));
          q.setTextSize(15);
          q.setSingleLine(true);
          q.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
