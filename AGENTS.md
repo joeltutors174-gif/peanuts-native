@@ -42,7 +42,7 @@
 - Preserve os saves, as configurações e os jogos importados.
 - Preserve os 76 perfis anteriores. Mantenha busca, três colunas e capas offline. Registre versão e data de inclusão dos novos perfis.
 - Mantenha a câmera livre configurável individualmente por jogo.
-- Preserve o tema grafite e lavanda Aurora. Use a logo P com degradê azul, roxo e rosa.
+- Mantenha grafite azulado e fundo liso. Use a logo P com degradê azul, roxo e rosa.
 
 ### Desenvolvimento
 
