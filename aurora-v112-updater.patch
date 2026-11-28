@@ -1,0 +1,468 @@
+diff --git a/android/app/src/main/java/dev/nxnative/android/UpdateCheck.java b/android/app/src/main/java/dev/nxnative/android/UpdateCheck.java
+--- a/android/app/src/main/java/dev/nxnative/android/UpdateCheck.java
++++ b/android/app/src/main/java/dev/nxnative/android/UpdateCheck.java
+@@ -42,7 +42,7 @@
+     /** GitHub's releases of owner/name: assets on github.com, which redirects to its object storage */
+     static Source github(String repo) {
+         return new Source("GitHub", "https://api." + GITHUB_HOST + "/repos/" + repo + "/releases?per_page=10", "application/vnd.github+json",
+-                "https://" + GITHUB_HOST + "/" + repo + "/releases", GITHUB_HOST, "objects.githubusercontent.com");
++                "https://" + GITHUB_HOST + "/" + repo + "/releases", GITHUB_HOST, "objects.githubusercontent.com", "release-assets.githubusercontent.com");
+     }
+ 
+     /** The Forgejo mirror's releases of owner/name (Gitea's API) */
+@@ -52,6 +52,7 @@
+     }
+ 
+     static final String REPO = "moceure/BananaNative";
++    static final Source AURORA = github("joeltutors174-gif/peanuts-native");
+ 
+     /**
+      * Every source the release app asks, in order. The same release is published on each; all are asked and the highest version wins, so a source that is down
+@@ -146,6 +147,7 @@
+     // release from 0.1.3 on is tagged so. The suffix is not part of the version; "-rc1" and other words are still not releases
+     private static final Pattern TAG = Pattern.compile("[vV]?(\\d{1,6})\\.(\\d{1,6})\\.(\\d{1,6})(?:-\\d{1,4})?");
+     private static final Pattern APP = Pattern.compile("[vV]?(\\d{1,6})\\.(\\d{1,6})\\.(\\d{1,6})(?:[^0-9].*)?");
++    private static final Pattern AURORA_APP = Pattern.compile("\\d{1,6}\\.\\d{1,6}");
+     private static final Pattern HEX = Pattern.compile("[0-9a-fA-F]{64}");
+ 
+     /** A release tag's version: exactly vX.Y.Z or X.Y.Z, else null (rc tags, names, dates are not releases the updater offers) */
+@@ -153,6 +155,16 @@
+ 
+     /** The app's own version (versionName): X.Y.Z, optionally followed by a suffix ("0.1.3", "0.1.1-test"), else null ("0.1-bringup": no update check) */
+     static int[] appVersion(String name) { return match(APP, name); }
++
++    /** Aurora displays X.Y on Android and publishes matching stable tags as vX.Y.0. */
++    static int[] auroraVersion(String name) {
++        if (name == null || !AURORA_APP.matcher(name).matches()) return null;
++        return tagVersion(name + ".0");
++    }
++
++    static String displayVersion(int[] version, boolean aurora) {
++        return aurora && version[2] == 0 ? version[0] + "." + version[1] : text(version);
++    }
+ 
+     private static int[] match(Pattern p, String s) {
+         if (s == null) return null;
+@@ -192,7 +204,11 @@
+         for (Asset a : r.assets) {
+             if (a == null || a.name == null || a.url == null) continue;
+             if (!a.name.toLowerCase(Locale.ROOT).endsWith(".apk") || !allowedAsset(a.url, r.source)) continue;
+-            if (BAD_DIGEST.equals(sha256(a.digest))) continue;
++            String hash = sha256(a.digest);
++            if (BAD_DIGEST.equals(hash)) continue;
++            if (r.source == AURORA && (hash == null || a.size <= 0
++                    || !a.name.startsWith("PeanutsProFreeCam-")
++                    || !a.url.equals(AURORA.page + "/download/" + r.tag + "/" + a.name))) continue;
+             return a;
+         }
+         return null;
+@@ -207,9 +223,10 @@
+         if (releases == null || current == null) return null;
+         Update best = null;
+         for (Release r : releases) {
+-            if (r == null || r.draft) continue;
++            if (r == null || r.draft || (r.source == AURORA && r.prerelease)) continue;
+             int[] v = tagVersion(r.tag);
+             if (v == null || compare(v, current) <= 0) continue;
++            if (r.source == AURORA && !r.tag.equals("v" + v[0] + "." + v[1] + ".0")) continue;
+             if (best != null && compare(v, best.version) <= 0) continue;
+             Asset a = apk(r);
+             if (a == null) continue;
+diff --git a/android/app/src/main/java/dev/nxnative/android/Updater.java b/android/app/src/main/java/dev/nxnative/android/Updater.java
+--- a/android/app/src/main/java/dev/nxnative/android/Updater.java
++++ b/android/app/src/main/java/dev/nxnative/android/Updater.java
+@@ -7,7 +7,10 @@
+ import android.content.Context;
+ import android.content.Intent;
+ import android.content.IntentFilter;
++import android.content.pm.PackageInfo;
+ import android.content.pm.PackageInstaller;
++import android.content.pm.PackageManager;
++import android.content.pm.Signature;
+ import android.graphics.Typeface;
+ import android.net.Uri;
+ import android.os.Handler;
+@@ -45,6 +48,8 @@
+ import java.security.MessageDigest;
+ import java.security.NoSuchAlgorithmException;
+ import java.util.ArrayList;
++import java.util.Arrays;
++import java.util.HashSet;
+ import java.util.List;
+ import java.util.Locale;
+ 
+@@ -109,6 +114,7 @@
+ 
+     /** The sources this app asks, in order: UpdateCheck.SOURCES in the release app, those update.txt names in a test app (none without it) */
+     static List<UpdateCheck.Source> sources(Context c) {
++        if (isAurora()) return List.of(UpdateCheck.AURORA);
+         if (BuildConfig.NX_LIVE) return UpdateCheck.SOURCES;
+         java.util.Map<String, String> o = override(c);
+         List<UpdateCheck.Source> l = new ArrayList<>();
+@@ -125,7 +131,17 @@
+     }
+ 
+     /** The version this app compares against: its versionName (a test app's update.txt version= instead) */
+-    static String version(Context c) { return override(c).getOrDefault("version", BuildConfig.VERSION_NAME); }
++    static boolean isAurora() {
++        return "dev.nxnative.android.freecam".equals(BuildConfig.APPLICATION_ID);
++    }
++
++    static String version(Context c) {
++        return isAurora() ? BuildConfig.VERSION_NAME : override(c).getOrDefault("version", BuildConfig.VERSION_NAME);
++    }
++
++    private static int[] currentVersion(Context c) {
++        return isAurora() ? UpdateCheck.auroraVersion(version(c)) : UpdateCheck.appVersion(version(c));
++    }
+ 
+     // ---- The check ----
+ 
+@@ -238,7 +254,7 @@
+         new Thread(() -> {
+             cleanup(app);
+             if (!available(app)) return;
+-            int[] cur = UpdateCheck.appVersion(version(app));
++            int[] cur = currentVersion(app);
+             if (cur == null) { Log.i(TAG, "check skipped: version " + version(app) + " is not X.Y.Z"); return; }
+             UpdateCheck.Update u;
+             try { u = UpdateCheck.pickAll(releases(app), cur); }
+@@ -259,7 +275,7 @@
+             msg(a, "Updates", "Only the release app checks for updates. A test app checks when update.txt in its files folder names repo= or url=.");   // PEANUTS: Peanuts' own words on its screens (0.1.8)
+             return;
+         }
+-        int[] cur = UpdateCheck.appVersion(version(a));
++        int[] cur = currentVersion(a);
+         if (cur == null) { msg(a, "Updates", "This build's version (" + version(a) + ") is not a release version: nothing to compare."); return; }
+         AlertDialog wait = new PadFocus.Builder(a).setMessage("Checking for updates…").setCancelable(false).create();
+         wait.show();
+@@ -272,8 +288,8 @@
+             UI.post(() -> {
+                 if (gone(a)) return;
+                 wait.dismiss();
+-                if (fail != null) Toast.makeText(a, "Update check failed: " + fail, Toast.LENGTH_LONG).show();
+-                else if (got == null) Toast.makeText(a, "You're up to date (v" + UpdateCheck.text(cur) + ")", Toast.LENGTH_LONG).show();
++                if (fail != null) Toast.makeText(a, AuroraText.string(a, R.string.aurora_update_check_failed), Toast.LENGTH_LONG).show();
++                else if (got == null) Toast.makeText(a, AuroraText.string(a, R.string.aurora_update_current, version(a)), Toast.LENGTH_LONG).show();
+                 else popup(a, got);
+             });
+         }, "nx-update-check").start();
+@@ -286,7 +302,7 @@
+         try { ReleasePage.show(a, u, version(a), () -> download(a, u)); }
+         catch (Throwable e) {   // PEANUTS: the page is shown at every start when a release is newer, so nothing in it may close the app (0.1.1 and 0.1.2 did, on Android 13: a NoSuchMethodError in the notes)
+             Log.e(TAG, "the update page did not open for " + u.tag(), e);
+-            try { Toast.makeText(a, "Version " + UpdateCheck.text(u.version) + " is available, but its page could not be shown. Get it from the project's releases page.", Toast.LENGTH_LONG).show(); }
++            try { Toast.makeText(a, AuroraText.string(a, R.string.aurora_update_page_failed, UpdateCheck.displayVersion(u.version, isAurora())), Toast.LENGTH_LONG).show(); }
+             catch (Throwable ignored) { }
+         }
+     }
+@@ -356,19 +372,21 @@
+     private static void download(Activity a, UpdateCheck.Update u) {
+         LinearLayout box = new LinearLayout(a);
+         box.setOrientation(LinearLayout.VERTICAL);
+-        TextView st = Ui.body(a, "Starting…");
++        TextView st = Ui.body(a, AuroraText.string(a, R.string.aurora_update_starting));
+         box.addView(st);
+         ProgressBar bar = Ui.progress(a);
+         bar.setMax(1000);
+         Ui.add(box, bar, 12);
+         final boolean[] cancel = {false};
+-        AlertDialog d = Ui.sheet(a, "Downloading " + u.tag(), box).setCancelable(false).setNegativeButton("Cancel", (x, w) -> cancel[0] = true).show();
++        String version = UpdateCheck.displayVersion(u.version, isAurora());
++        AlertDialog d = Ui.sheet(a, AuroraText.string(a, R.string.aurora_update_downloading, version), box)
++                .setCancelable(false).setNegativeButton("Cancel", (x, w) -> cancel[0] = true).show();
+         Context app = a.getApplicationContext();
+         new Thread(() -> {
+             File f = null; String err = null;
+             try { f = fetch(app, u, cancel, (n, total) -> UI.post(() -> {
+                     bar.setProgress(total > 0 ? (int) (n * 1000 / total) : 0);
+-                    st.setText(UpdateCheck.mb(n) + " of " + UpdateCheck.mb(total));
++                    st.setText(AuroraText.string(a, R.string.aurora_update_progress, UpdateCheck.mb(n), UpdateCheck.mb(total)));
+                 })); }
+             catch (Throwable e) { err = why(e, u.release.source.name); Log.w(TAG, "download of " + u.apk.url + " failed: " + err); }
+             final File got = f; final String fail = err;
+@@ -376,7 +394,7 @@
+                 if (d.isShowing()) d.dismiss();
+                 if (cancel[0]) return;
+                 if (gone(a)) return;
+-                if (fail != null) { msg(a, "Update not installed", fail); return; }
++                if (fail != null) { showInstallError(a, R.string.aurora_update_download_failed); return; }
+                 install(a, got);
+             });
+         }, "nx-update-download").start();
+@@ -390,24 +408,31 @@
+         if (size > MAX_APK) throw new Failure("the APK is larger than 1 GB");
+         File d = dir(c);
+         if (!d.isDirectory() && !d.mkdirs()) throw new Failure("cannot make " + d);
+-        String name = "banana-native-" + u.tag().replaceAll("[^A-Za-z0-9._-]", "_");
+-        File part = new File(d, name + ".part"), apk = new File(d, name + ".apk");
+-        part.delete(); apk.delete();
++        String name = (isAurora() ? "aurora-" : "banana-native-") + u.tag().replaceAll("[^A-Za-z0-9._-]", "_");
++        File part = null;
++        File apk = new File(d, name + ".apk");
+         MessageDigest md;
+         try { md = MessageDigest.getInstance("SHA-256"); } catch (NoSuchAlgorithmException e) { throw new Failure("no SHA-256"); }
+         long n = 0;
+         if (!UpdateCheck.allowedAsset(u.apk.url, u.release.source)) throw new Failure("the download link is not on " + u.release.source.name + ": " + u.apk.url);   // UpdateCheck.apk checked it already
+-        HttpsURLConnection conn = open(u.apk.url, "application/octet-stream", u.release.source.name, DL_CONNECT_MS, DL_READ_MS, false);   // the asset's own browser_download_url, as it is: the source counts the download; no cache-busting (the link is new per release, the file is checked below)
+-        try (InputStream in = conn.getInputStream(); OutputStream out = new FileOutputStream(part)) {
+-            byte[] b = new byte[1 << 16]; int k; long shown = 0;
+-            while ((k = in.read(b)) > 0) {
+-                if (cancel[0]) throw new Failure("cancelled");
+-                if ((n += k) > MAX_APK || (size > 0 && n > size)) throw new Failure("the download is larger than the release says");
+-                out.write(b, 0, k);
+-                md.update(b, 0, k);
+-                if (n - shown >= (256 << 10)) { shown = n; p.at(n, size); }
+-            }
+-        } catch (IOException e) { part.delete(); throw e; }
++        HttpsURLConnection conn = open(u.apk.url, "application/octet-stream", u.release.source.name, DL_CONNECT_MS, DL_READ_MS, false);   // use the asset's own URL so the source counts the download
++        if (isAurora() && !UpdateCheck.allowedAsset(conn.getURL().toString(), u.release.source)) {
++            conn.disconnect();
++            throw new Failure("the APK redirect left GitHub's download hosts");
++        }
++        try {
++            part = File.createTempFile(name, ".apk", d);
++            try (InputStream in = conn.getInputStream(); OutputStream out = new FileOutputStream(part)) {
++                byte[] b = new byte[1 << 16]; int k; long shown = 0;
++                while ((k = in.read(b)) > 0) {
++                    if (cancel[0]) throw new Failure("cancelled");
++                    if ((n += k) > MAX_APK || (size > 0 && n > size)) throw new Failure("the download is larger than the release says");
++                    out.write(b, 0, k);
++                    md.update(b, 0, k);
++                    if (n - shown >= (256 << 10)) { shown = n; p.at(n, size); }
++                }
++            }
++        } catch (IOException e) { if (part != null) part.delete(); throw e; }
+         finally { conn.disconnect(); }
+         p.at(n, size);
+         if (size > 0 && n != size) { part.delete(); throw new Failure("the download is incomplete (" + n + " of " + size + " bytes)"); }
+@@ -417,24 +442,60 @@
+             if (!h.toString().equals(u.sha256)) { part.delete(); throw new Failure("the download's SHA-256 does not match the release (" + h + ")"); }
+             Log.i(TAG, u.apk.name + ": " + n + " bytes, SHA-256 matches");
+         } else Log.i(TAG, u.apk.name + ": " + n + " bytes (the release gives no SHA-256)");
++        if (isAurora()) {
++            try { verifyAuroraApk(c, part, u.version); }
++            catch (IOException | RuntimeException e) { part.delete(); throw e; }
++        }
+         if (!part.renameTo(apk)) { part.delete(); throw new Failure("cannot rename the download"); }
+         return apk;
++    }
++
++    /** Package, version and signer must match before the Android installer is opened. */
++    @SuppressWarnings("deprecation") // The int flags overload is needed on Android 12.
++    private static void verifyAuroraApk(Context c, File apk, int[] expectedVersion) throws IOException {
++        PackageManager pm = c.getPackageManager();
++        PackageInfo archive = pm.getPackageArchiveInfo(apk.getAbsolutePath(), PackageManager.GET_SIGNING_CERTIFICATES);
++        if (archive == null || !c.getPackageName().equals(archive.packageName)) {
++            throw new Failure("the archive is not an Aurora APK");
++        }
++        int[] version = UpdateCheck.auroraVersion(archive.versionName);
++        if (!Arrays.equals(version, expectedVersion)) throw new Failure("the APK version differs from the release");
++
++        PackageInfo installed;
++        try { installed = pm.getPackageInfo(c.getPackageName(), PackageManager.GET_SIGNING_CERTIFICATES); }
++        catch (PackageManager.NameNotFoundException e) { throw new Failure("the installed Aurora package is missing"); }
++        if (archive.getLongVersionCode() <= installed.getLongVersionCode()) throw new Failure("the APK must be newer than the installed version");
++
++        Signature[] expected = installed.signingInfo == null ? null : installed.signingInfo.getApkContentsSigners();
++        Signature[] actual = archive.signingInfo == null ? null : archive.signingInfo.getApkContentsSigners();
++        if (expected == null || expected.length == 0 || actual == null
++                || !new HashSet<>(Arrays.asList(expected)).equals(new HashSet<>(Arrays.asList(actual)))) {
++            throw new Failure("the APK signing certificate differs from the installed app");
++        }
++    }
++
++    private static void showInstallError(Activity a, int message) {
++        msg(a, AuroraText.string(a, R.string.aurora_update_not_installed), AuroraText.string(a, message));
+     }
+ 
+     /** Installs a checked download; when installs from this app are not allowed yet, the system's screen for it first (resume continues) */
+     private static void install(Activity a, File apk) {
+         if (!a.getPackageManager().canRequestPackageInstalls()) {
+             pending = apk;
+-            new PadFocus.Builder(a).setTitle("Allow installs")
+-                    .setMessage("To install the update, allow Peanuts Native to install apps (\"Install unknown apps\"), then come back.")   // PEANUTS: rebrand
+-                    .setPositiveButton("Open settings", (d, w) -> a.startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + a.getPackageName()))))
++            new PadFocus.Builder(a).setTitle(AuroraText.string(a, R.string.aurora_update_allow_title))
++                    .setMessage(AuroraText.string(a, R.string.aurora_update_allow_message, a.getString(R.string.app_name)))
++                    .setPositiveButton(AuroraText.string(a, R.string.aurora_update_open_settings), (d, w) -> a.startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + a.getPackageName()))))
+                     .setNegativeButton("Cancel", (d, w) -> { pending = null; apk.delete(); })
+                     .setCancelable(false).show();
+             return;
+         }
+         pending = null;
+         try { commit(a, apk); }
+-        catch (IOException | RuntimeException e) { Log.w(TAG, "install failed: " + e); msg(a, "Update not installed", why(e, "the installer")); }
++        catch (IOException | RuntimeException e) {
++            apk.delete();
++            Log.w(TAG, "install failed: " + e);
++            showInstallError(a, R.string.aurora_update_android_failed);
++        }
+     }
+ 
+     /** MainActivity.onResume: back from "Install unknown apps" with a download waiting */
+@@ -444,7 +505,11 @@
+         if (f == null) return;
+         if (!f.isFile()) { pending = null; return; }
+         if (a.getPackageManager().canRequestPackageInstalls()) install(a, f);
+-        else { pending = null; f.delete(); Toast.makeText(a, "Installs from this app are not allowed: the update was not installed", Toast.LENGTH_LONG).show(); }
++        else {
++            pending = null;
++            f.delete();
++            Toast.makeText(a, AuroraText.string(a, R.string.aurora_update_permission_denied), Toast.LENGTH_LONG).show();
++        }
+     }
+ 
+     private static void commit(Activity a, File apk) throws IOException {
+@@ -501,7 +566,7 @@
+                 } else {
+                     Log.w(TAG, "install failed: status " + st + (msg != null ? ": " + msg : ""));
+                     if (st != PackageInstaller.STATUS_FAILURE_ABORTED && a != null && !gone(a))
+-                        msg(a, "Update not installed", msg != null ? msg : "The installer answered status " + st + ".");
++                        showInstallError(a, R.string.aurora_update_android_failed);
+                 }
+             }
+         };
+diff --git a/android/app/src/main/java/dev/nxnative/android/MainActivity.java b/android/app/src/main/java/dev/nxnative/android/MainActivity.java
+--- a/android/app/src/main/java/dev/nxnative/android/MainActivity.java
++++ b/android/app/src/main/java/dev/nxnative/android/MainActivity.java
+@@ -488,7 +488,7 @@
+     /** The settings rows' current values (after a dialog, on resume) */
+     private void refreshSettings() {
+         if (overlayRow == null) return;
+-        updateRow.value("Peanuts Native " + Updater.version(this) + (Updater.available(this) ? "" : " · release app only"));   // PEANUTS: rebrand
++        updateRow.value(getString(R.string.app_name) + " " + Updater.version(this));
+         boolean ov = Prefs.overlay(this);
+         if (overlayRow.toggle.isChecked() != ov) overlayRow.toggle.setChecked(ov);
+         int n = 0;
+diff --git a/android/app/src/main/java/dev/nxnative/android/ReleasePage.java b/android/app/src/main/java/dev/nxnative/android/ReleasePage.java
+--- a/android/app/src/main/java/dev/nxnative/android/ReleasePage.java
++++ b/android/app/src/main/java/dev/nxnative/android/ReleasePage.java
+@@ -50,27 +50,29 @@
+         LinearLayout content = Ui.page(a, pageFrame, 640, true);
+         Runnable close = () -> host.removeView(overlay);
+ 
+-        content.addView(Ui.header(a, Ui.back(a, v -> close.run()), "Update available", a.getString(R.string.app_name) + " " + UpdateCheck.text(u.version), null));   // PEANUTS: the app's own name on its update page
++        String version = UpdateCheck.displayVersion(u.version, Updater.isAurora());
++        content.addView(Ui.header(a, Ui.back(a, v -> close.run()), AuroraText.string(a, R.string.aurora_update_available),
++                a.getString(R.string.app_name) + " " + version, null));
+         LinearLayout head = Ui.add(content, Ui.card(a), 8);
+-        head.addView(Ui.heading(a, "Version " + UpdateCheck.text(u.version) + " is available"));
+-        Ui.add(head, Ui.body(a, "You have " + have + ". Install over it: saves, packs and settings are kept."), 4);
+-        Ui.add(head, Ui.small(a, u.apk.name + " · " + UpdateCheck.mb(u.apk.size) + " · from " + u.release.source.name), 8);
++        head.addView(Ui.heading(a, AuroraText.string(a, R.string.aurora_update_version_available, version)));
++        Ui.add(head, Ui.body(a, AuroraText.string(a, R.string.aurora_update_keeps_data, have)), 4);
++        Ui.add(head, Ui.small(a, u.apk.name + " · " + UpdateCheck.mb(u.apk.size) + " · " + u.release.source.name), 8);
+ 
+         List<ReleaseNotes.Block> blocks = ReleaseNotes.parse(u.release.body);
+-        Ui.add(content, Ui.section(a, "What's new"), Ui.SECTION_GAP);
++        Ui.add(content, Ui.section(a, AuroraText.string(a, R.string.aurora_update_whats_new)), Ui.SECTION_GAP);
+         LinearLayout notes = Ui.add(content, Ui.card(a), 8);
+         fill(a, notes, blocks, u.release.source);
+-        if (notes.getChildCount() == 0) notes.addView(Ui.small(a, "This release has no notes."));
++        if (notes.getChildCount() == 0) notes.addView(Ui.small(a, AuroraText.string(a, R.string.aurora_update_no_notes)));
+ 
+         View line = new View(a);
+         line.setBackgroundColor(Ui.col(a, R.color.bn_card_stroke));
+         root.addView(line, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(a, 1)));
+         LinearLayout bar = Ui.row(a);
+         bar.setBackgroundColor(Ui.col(a, R.color.bn_bg));
+-        bar.addView(Ui.button(a, "Later", Ui.Kind.TONAL, v -> close.run()), Ui.weight());
++        bar.addView(Ui.button(a, AuroraText.string(a, R.string.aurora_update_later), Ui.Kind.TONAL, v -> close.run()), Ui.weight());
+         View gap = new View(a);
+         bar.addView(gap, new LinearLayout.LayoutParams(Ui.dp(a, 12), 1));
+-        bar.addView(Ui.button(a, "Update", Ui.Kind.PRIMARY, v -> { close.run(); onUpdate.run(); }), Ui.weight());
++        bar.addView(Ui.button(a, AuroraText.string(a, R.string.aurora_update_install), Ui.Kind.PRIMARY, v -> { close.run(); onUpdate.run(); }), Ui.weight());
+         bar.setOnApplyWindowInsetsListener((v, in) -> {
+             android.graphics.Insets i = in.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+             int w = a.getResources().getDisplayMetrics().widthPixels;
+diff --git a/android/app/src/main/res/values/aurora_update.xml b/android/app/src/main/res/values/aurora_update.xml
+new file mode 100644
+--- /dev/null
++++ b/android/app/src/main/res/values/aurora_update.xml
+@@ -0,0 +1,23 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="aurora_update_check_failed">Could not check for updates. Check your connection and try again later.</string>
++    <string name="aurora_update_current">You already have the latest version (%1$s).</string>
++    <string name="aurora_update_page_failed">Version %1$s is available on the project’s GitHub releases page.</string>
++    <string name="aurora_update_starting">Starting download…</string>
++    <string name="aurora_update_downloading">Downloading version %1$s</string>
++    <string name="aurora_update_progress">%1$s of %2$s</string>
++    <string name="aurora_update_download_failed">The download could not be verified. Try again or download the APK from the project’s releases page.</string>
++    <string name="aurora_update_not_installed">Update not installed</string>
++    <string name="aurora_update_allow_title">Allow installation</string>
++    <string name="aurora_update_allow_message">Allow %1$s to install apps in Android settings, then come back to continue the update.</string>
++    <string name="aurora_update_open_settings">Open settings</string>
++    <string name="aurora_update_android_failed">Android could not install this update.</string>
++    <string name="aurora_update_permission_denied">The update requires permission to install apps from this source.</string>
++    <string name="aurora_update_available">Update available</string>
++    <string name="aurora_update_version_available">Version %1$s is available</string>
++    <string name="aurora_update_keeps_data">Installed version %1$s. Updating keeps your saves, games and settings.</string>
++    <string name="aurora_update_whats_new">What’s new</string>
++    <string name="aurora_update_no_notes">This release has no notes.</string>
++    <string name="aurora_update_later">Later</string>
++    <string name="aurora_update_install">Update</string>
++</resources>
+diff --git a/android/app/src/main/res/values-pt-rBR/aurora_update.xml b/android/app/src/main/res/values-pt-rBR/aurora_update.xml
+new file mode 100644
+--- /dev/null
++++ b/android/app/src/main/res/values-pt-rBR/aurora_update.xml
+@@ -0,0 +1,23 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="aurora_update_check_failed">Não foi possível buscar atualizações. Confira sua conexão e tente novamente mais tarde.</string>
++    <string name="aurora_update_current">Você já tem a versão mais recente (%1$s).</string>
++    <string name="aurora_update_page_failed">A versão %1$s está disponível na página de versões do projeto no GitHub.</string>
++    <string name="aurora_update_starting">Iniciando download…</string>
++    <string name="aurora_update_downloading">Baixando a versão %1$s</string>
++    <string name="aurora_update_progress">%1$s de %2$s</string>
++    <string name="aurora_update_download_failed">Não foi possível verificar o download. Tente novamente ou baixe o APK na página de versões do projeto.</string>
++    <string name="aurora_update_not_installed">Atualização não instalada</string>
++    <string name="aurora_update_allow_title">Permitir instalação</string>
++    <string name="aurora_update_allow_message">Permita que o %1$s instale apps nas configurações do Android e volte para continuar a atualização.</string>
++    <string name="aurora_update_open_settings">Abrir configurações</string>
++    <string name="aurora_update_android_failed">O Android não conseguiu instalar esta atualização.</string>
++    <string name="aurora_update_permission_denied">A atualização precisa da permissão para instalar apps desta fonte.</string>
++    <string name="aurora_update_available">Atualização disponível</string>
++    <string name="aurora_update_version_available">A versão %1$s está disponível</string>
++    <string name="aurora_update_keeps_data">Versão instalada %1$s. A atualização mantém seus saves, jogos e configurações.</string>
++    <string name="aurora_update_whats_new">Novidades</string>
++    <string name="aurora_update_no_notes">Esta versão não tem notas.</string>
++    <string name="aurora_update_later">Mais tarde</string>
++    <string name="aurora_update_install">Atualizar</string>
++</resources>
+diff --git a/android/app/src/jvmtest/java/dev/nxnative/android/UpdateCheckJvmTest.java b/android/app/src/jvmtest/java/dev/nxnative/android/UpdateCheckJvmTest.java
+--- a/android/app/src/jvmtest/java/dev/nxnative/android/UpdateCheckJvmTest.java
++++ b/android/app/src/jvmtest/java/dev/nxnative/android/UpdateCheckJvmTest.java
+@@ -183,7 +183,30 @@
+         eq("v0.2.2@git.eden-emu.dev", where(all(cur, null, Arrays.asList(foreign, fjRel("v0.2.2")))), "a release whose APK is on another host is skipped");
+     }
+ 
++    private static void aurora() {
++        UpdateCheck.Source source = UpdateCheck.AURORA;
++        int[] current = UpdateCheck.auroraVersion("1.12");
++        eq("1.12.0", v(current), "Aurora compares an installed two-part version");
++        eq("1.12", UpdateCheck.displayVersion(current, true), "Aurora displays a two-part version");
++        eq(null, UpdateCheck.auroraVersion("1.12-test"), "Aurora rejects a non-release version");
++        eq("https://api.github.com/repos/joeltutors174-gif/peanuts-native/releases?per_page=10", source.api, "Aurora release source");
++        String tag = "v1.13.0";
++        String name = "PeanutsProFreeCam-1.13.apk";
++        String url = source.page + "/download/" + tag + "/" + name;
++        UpdateCheck.Asset signed = new UpdateCheck.Asset(name, url, 123, "sha256:" + HEX);
++        UpdateCheck.Asset noHash = new UpdateCheck.Asset(name, url, 123, null);
++        UpdateCheck.Asset otherRepo = new UpdateCheck.Asset(name, url.replace("joeltutors174-gif", "somebody-else"), 123, "sha256:" + HEX);
++        UpdateCheck.Release stable = new UpdateCheck.Release(tag, false, false, "", List.of(signed), source);
++        UpdateCheck.Release preview = new UpdateCheck.Release(tag, false, true, "", List.of(signed), source);
++        eq(tag, pick(current, stable), "Aurora offers a newer stable release");
++        eq(null, pick(UpdateCheck.auroraVersion("1.13"), stable), "Aurora ignores the installed version");
++        eq(null, pick(current, preview), "Aurora ignores previews");
++        eq(null, UpdateCheck.apk(new UpdateCheck.Release(tag, false, false, "", List.of(noHash), source)), "Aurora requires SHA-256");
++        eq(null, UpdateCheck.apk(new UpdateCheck.Release(tag, false, false, "", List.of(otherRepo), source)), "Aurora requires its own release asset");
++    }
++
+     public static void main(String[] args) throws java.io.IOException {
++        aurora();
+         if (args.length == 2 && args[0].equals("sources")) {   // sources <Forgejo fixture>
+             sources(args[1]);
+             System.out.println("ok " + n);
