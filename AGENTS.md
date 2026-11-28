@@ -49,7 +49,7 @@
 - Analise os arquivos antes de modificá-los. Preserve as funcionalidades que já funcionam, salvo quando a alteração exigir mudanças nelas.
 - Separe melhorias por versão. Valide o código e informe falhas e testes pendentes antes de publicar.
 - Avance a numeração a cada atualização Aurora (v1.5 → v1.6 → v1.7). Use a mesma versão no app, no APK, no nome do workflow e no título das execuções. Incremente o código de versão do Android. Crie um workflow próprio na branch principal e preserve os nomes e históricos anteriores.
-- Compile no GitHub Actions e preserve os créditos originais. Publique o APK assinado em Releases como `PeanutsProFreeCam-X.Y.apk`, com tag estável `vX.Y.0`. Confira assinatura, versão e SHA-256.
+- Compile no GitHub Actions e preserve os créditos originais. Use o fluxo **Publicar APK Aurora** para publicar em Releases o APK assinado como `PeanutsProFreeCam-X.Y.apk`, com tag estável `vX.Y.0`. Confira assinatura, versão e SHA-256.
 
 ### Versões Aurora
 
