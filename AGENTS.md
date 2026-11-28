@@ -31,9 +31,9 @@
 
 ### Comunicação
 
-- Responda sempre em português brasileiro. O proprietário não é programador e gerencia o projeto pelo celular REDMAGIC 11 Air com 16 GB de RAM e 512 GB de armazenamento.
-- Execute as alterações solicitadas diretamente no projeto. Evite pedir ao proprietário que edite código manualmente.
-- Explique os resultados de forma simples e objetiva. Forneça links diretos para as compilações e os arquivos.
+- Responda em português brasileiro. O proprietário não programa e gerencia o projeto pelo REDMAGIC 11 Air (16 GB RAM, 512 GB).
+- Execute as alterações no projeto. Evite pedir edição manual de código.
+- Explique os resultados com clareza e forneça links diretos para compilações e arquivos.
 
 ### Projeto
 
@@ -47,9 +47,9 @@
 ### Desenvolvimento
 
 - Analise os arquivos antes de modificá-los. Preserve as funcionalidades que já funcionam, salvo quando a alteração exigir mudanças nelas.
-- Crie versões separadas para novas melhorias. Valide o código antes de publicar e informe claramente as falhas e os testes pendentes.
+- Separe melhorias por versão. Valide o código e informe falhas e testes pendentes antes de publicar.
 - Avance a numeração a cada atualização Aurora (v1.5 → v1.6 → v1.7). Use a mesma versão no app, no APK, no nome do workflow e no título das execuções. Incremente o código de versão do Android. Crie um workflow próprio na branch principal e preserve os nomes e históricos anteriores.
-- Use o GitHub Actions para compilar os APKs. Preserve os créditos dos desenvolvedores originais.
+- Compile no GitHub Actions e preserve os créditos originais. Publique o APK assinado em Releases como `PeanutsProFreeCam-X.Y.apk`, com tag estável `vX.Y.0`. Confira assinatura, versão e SHA-256.
 
 ### Versões Aurora
 
