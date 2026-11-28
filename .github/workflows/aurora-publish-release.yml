@@ -1,0 +1,93 @@
+name: Publicar APK Aurora
+run-name: Publicar Aurora v${{ inputs.version }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Versão Aurora (X.Y)
+        required: true
+        type: string
+      build_run:
+        description: Número da compilação assinada
+        required: true
+        type: string
+      apk_sha256:
+        description: SHA-256 do APK validado
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main' && github.repository == 'joeltutors174-gif/peanuts-native'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    concurrency:
+      group: aurora-release-${{ inputs.version }}
+      cancel-in-progress: false
+    permissions:
+      actions: read
+      contents: write
+    env:
+      VERSION: ${{ inputs.version }}
+      BUILD_RUN: ${{ inputs.build_run }}
+      APK_SHA256: ${{ inputs.apk_sha256 }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Verify source build and release draft
+        id: source
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^[1-9][0-9]*\.[0-9]+$ ]]
+          [[ "$BUILD_RUN" =~ ^[1-9][0-9]*$ ]]
+          [[ "$APK_SHA256" =~ ^[a-f0-9]{64}$ ]]
+          tag="v$VERSION.0"
+          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_RUN")
+          build_path=".github/workflows/freecam-full-aurora-v${VERSION//./}.yml"
+          commit=$(jq -er --arg path "$build_path" '
+            select(.event == "workflow_dispatch" and .head_branch == "main" and .path == $path and .conclusion == "success")
+            | .head_sha
+          ' <<< "$run")
+          release=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --paginate | jq -ser --arg tag "$tag" '
+            add | map(select(.tag_name == $tag)) | if length == 1 then .[0] else error("Expected a single release") end
+          ')
+          release_id=$(jq -er --arg commit "$commit" --arg title "Aurora v$VERSION" '
+            select(.draft and (.prerelease | not) and .target_commitish == $commit and .name == $title) | .id
+          ' <<< "$release")
+          printf 'tag=%s\nrelease_id=%s\n' "$tag" "$release_id" >> "$GITHUB_OUTPUT"
+
+      - name: Download signed build artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: Peanuts-Pro-FreeCam-Full-Catalog-v${{ inputs.version }}-Signed
+          path: signed-apk
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.build_run }}
+
+      - name: Verify, upload and publish APK
+        shell: bash
+        env:
+          TAG: ${{ steps.source.outputs.tag }}
+          RELEASE_ID: ${{ steps.source.outputs.release_id }}
+        run: |
+          set -euo pipefail
+          name="PeanutsProFreeCam-$VERSION.apk"
+          mv signed-apk/nxnative-android-peanuts.apk "$name"
+          printf '%s  %s\n' "$APK_SHA256" "$name" | sha256sum --check -
+          size=$(wc -c < "$name")
+          api="repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID"
+          release=$(gh api "$api")
+          if jq -e '.assets | length == 0' <<< "$release" >/dev/null; then
+            gh release upload "$TAG" "$name" --repo "$GITHUB_REPOSITORY"
+          fi
+          release=$(gh api "$api")
+          jq -e --arg name "$name" --arg url "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/$name" \
+            --arg digest "sha256:$APK_SHA256" --argjson size "$size" '
+            .draft and (.assets | length == 1 and
+              (.[0] | .name == $name and .state == "uploaded" and .browser_download_url == $url
+                and .digest == $digest and .size == $size))
+          ' <<< "$release" >/dev/null
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest
