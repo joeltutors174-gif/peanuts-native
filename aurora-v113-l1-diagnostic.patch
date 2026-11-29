@@ -1,0 +1,90 @@
+diff --git a/android/app/src/main/java/dev/nxnative/android/GameActivity.java b/android/app/src/main/java/dev/nxnative/android/GameActivity.java
+--- a/android/app/src/main/java/dev/nxnative/android/GameActivity.java
++++ b/android/app/src/main/java/dev/nxnative/android/GameActivity.java
+@@ -753,6 +753,8 @@
+         String padMap = Prefs.padMap(this, id);   // Button mapping (Game settings, Settings): wins over the label swap's A/B for the buttons it names
+         if (!padMap.isEmpty()) env.add("DM_PAD_MAP=" + padMap);
+         if (Prefs.invertL(this, id)) env.add("DM_PAD_INVERT_L=1"); // per-title opt-in, read at game start
++        traceFreeCam = "01002DA013484000".equals(id) && Prefs.invertL(this, id);
++        if (traceFreeCam) env.add("DM_PAD_L1_TRACE=1");
+         env.add("DM_MOTION_SENS=" + Prefs.motionFactor(this, id));   // Game settings › Controls › Motion sensitivity (the phone's gyro, 50 % unless the player chose; env.txt lines come later and win)
+         if (Prefs.stretch(this, id)) env.add("DM_VK_STRETCH=1");   // Game settings › Display › Stretch to screen (or the in-game panel's Picture rows)
+         String aspect = Prefs.aspect(this, id), variant = aspect == null || Profile.of(id) == null ? null : Profile.of(id).aspectVariant(aspect);
+@@ -1806,7 +1808,22 @@
+     }
+     @Override public void onInputDeviceChanged(int id) { deviceAxes.remove(id); }
+ 
++    private boolean traceFreeCam;
++
+     @Override public boolean dispatchKeyEvent(KeyEvent e) {
++        if (!traceFreeCam || !input || e.getKeyCode() != KeyEvent.KEYCODE_BUTTON_L1 || !gamepad(e.getSource())
++                || e.getRepeatCount() != 0 || (e.getAction() != KeyEvent.ACTION_DOWN && e.getAction() != KeyEvent.ACTION_UP)) {
++            return dispatchGameKey(e);
++        }
++        long arrived = android.os.SystemClock.uptimeMillis();
++        boolean handled = dispatchGameKey(e);
++        Native.note("[freecam L1] Android " + (e.getAction() == KeyEvent.ACTION_UP ? "release" : "press")
++                + " event_ms=" + e.getEventTime() + " received_ms=" + arrived
++                + " event_age_ms=" + (arrived - e.getEventTime()) + " handled=" + handled);
++        return handled;
++    }
++
++    private boolean dispatchGameKey(KeyEvent e) {
+         if (dev.peanuts.build.ShaderCapture.active(this) && gamepad(e.getSource())) return true;   // PEANUTS: no gameplay input during preparation
+         if (prewarmCover != null && gamepad(e.getSource())) return super.dispatchKeyEvent(e);   // PEANUTS: Preparing shaders: the pad moves over its buttons; nothing goes to the game or the panel under it
+         if (dev.peanuts.ui.StartCover.takesPad() && gamepad(e.getSource())) return super.dispatchKeyEvent(e);   // PEANUTS: the start screen's failure card: the pad moves over Share log and Close
+diff --git a/dm/host/hle_hid.c b/dm/host/hle_hid.c
+--- a/dm/host/hle_hid.c
++++ b/dm/host/hle_hid.c
+@@ -9,6 +9,7 @@
+ #include "dm_input.h"
+ #include "front.h"
+ #include <stdatomic.h>
++#include <stdbool.h>
+ #include <unistd.h>
+ #include <strings.h>
+ #include <pthread.h>
+@@ -53,9 +54,35 @@
+     uint64_t old = atomic_exchange(&g_btn, buttons); atomic_fetch_or(&g_latch, buttons & ~old); atomic_store(&g_axes, pack(lx, ly, rx, ry));
+     shake_note();
+ }
++// Diagnostic builds can time the next game read of an L transition without changing the input it receives.
++static _Atomic uint64_t g_l1_trace[DM_PLAYERS];
++
++static void trace_l1_read(uint32_t sources, const NpadState *state) {
++    bool l_on = (state->buttons & DM_BTN_L) != 0;
++    for (int p = 0; p < DM_PLAYERS; p++) {
++        if (!(sources >> p & 1)) continue;
++        uint64_t edge = atomic_load(&g_l1_trace[p]);
++        if (!edge || (edge & 1) != l_on || !atomic_compare_exchange_strong(&g_l1_trace[p], &edge, 0)) continue;
++        uint64_t published_ns = edge >> 1;
++        LOG("[freecam L1] game read player=%d L=%d elapsed_us=%llu frame=%llu right_stick=%d,%d",
++                p + 1, (int)l_on, (unsigned long long)((now_ns() - published_ns) / 1000),
++                (unsigned long long)dm_guest_frame(), state->rx, state->ry);
++    }
++}
++
+ void dm_pad_set_player(int p, uint64_t buttons, int32_t lx, int32_t ly, int32_t rx, int32_t ry) {
+     if (p < 0 || p >= DM_PLAYERS) return;
+     uint64_t old = atomic_exchange(&g_pad_btn[p], buttons); atomic_fetch_or(&g_pad_latch[p], buttons & ~old); atomic_store(&g_pad_axes[p], pack(lx, ly, rx, ry));
++    if ((buttons ^ old) & DM_BTN_L) {
++        const char *on = getenv("DM_PAD_L1_TRACE");
++        if (on && *on == '1') {
++            uint64_t published_ns = now_ns();
++            unsigned l = !!(buttons & DM_BTN_L);
++            atomic_store(&g_l1_trace[p], published_ns << 1 | l);
++            LOG("[freecam L1] native publish player=%d L=%u time_ms=%llu right_stick=%d,%d",
++                    p + 1, l, (unsigned long long)(published_ns / 1000000), rx, ry);
++        }
++    }
+     if (!p) shake_note();
+ }
+ void dm_pad_set(uint64_t buttons, int32_t lx, int32_t ly, int32_t rx, int32_t ry) { dm_pad_set_player(0, buttons, lx, ly, rx, ry); }
+@@ -511,6 +538,7 @@
+     // PEANUTS end
+     s->buttons = b;
+     s->attributes = ATTR_CONNECTED | (id == NPAD_HANDHELD ? ATTR_WIRED | ATTR_LEFT_CONN | ATTR_LEFT_WIRED | ATTR_RIGHT_CONN | ATTR_RIGHT_WIRED : ATTR_LEFT_CONN | ATTR_RIGHT_CONN);
++    trace_l1_read(src, s);
+ }
+ // PEANUTS begin: the companion runtime and the pad (dm/peanuts). Two directions, as Eden Duo's controller focus mode has them:
+ //   dm_pad_raw: what player 1 holds as fill composes it for the game (keyboard / touch / the companion's own presses, the controller and the controllers merged into player 1,
