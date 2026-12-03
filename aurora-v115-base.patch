@@ -2099,6 +2099,30 @@ index f81efa97bfcf9d8e5b6b434bf79f0baefbe349dc..4e33130d54afe6998c4b994fc43b2037
 +        return new dev.nxnative.android.AuroraText.Dialog(a).setTitle(title).setView(content).setNegativeButton("Cancel", null).create();
      }
  }
+diff --git a/android/app/src/main/java/dev/peanuts/mods/ModImporter.java b/android/app/src/main/java/dev/peanuts/mods/ModImporter.java
+index 113c017f09fe2d8c65fcb5883158c86736e8d547..213ad192b562dee6b3a3f853c80d23dd43946bd6 100644
+--- a/android/app/src/main/java/dev/peanuts/mods/ModImporter.java
++++ b/android/app/src/main/java/dev/peanuts/mods/ModImporter.java
+@@ -401,13 +401,17 @@ public final class ModImporter {
+     }
+ 
+     /** The build ID a .pchtxt names on its "@nsobid-" line (its file name is often the game version, dm/tools/ips.py pchtxt_build_id), "" when it has none */
++    private static final java.util.regex.Pattern PCHTXT_ID = java.util.regex.Pattern.compile(
++            "(?:@nsobid(?:-|\\s+)|@flag\\s+nsobid\\s+)([0-9A-Fa-f]+)\\s*(?://.*)?", java.util.regex.Pattern.CASE_INSENSITIVE);
++
+     private static String pchtxtBuildId(File f) {
+         if (f.length() > (1 << 20)) return "";   // a text patch is a few KB
+         try {
+             for (String line : Files.readAllLines(f.toPath(), java.nio.charset.StandardCharsets.ISO_8859_1)) {
+                 line = line.replace("\u00EF\u00BB\u00BF", "").trim();   // a UTF-8 byte order mark, read as Latin-1 (Notepad writes one)
+-                if (line.startsWith("@nsobid-")) return line.substring(8).trim();
+-                if (line.startsWith("@stop")) break;
++                if (line.toLowerCase(Locale.ROOT).startsWith("@stop")) break;
++                java.util.regex.Matcher id = PCHTXT_ID.matcher(line);
++                if (id.matches()) return id.group(1);
+             }
+         } catch (IOException e) { /* unreadable: nothing to tell from it */ }
+         return "";
 diff --git a/android/app/src/main/java/dev/peanuts/mods/ModsTab.java b/android/app/src/main/java/dev/peanuts/mods/ModsTab.java
 index bb1d3b75d80de3bbbae30757399431d19af178ff..02c65422fd70b2a331fee13c069cf2e8e9c61ed7 100644
 --- a/android/app/src/main/java/dev/peanuts/mods/ModsTab.java
@@ -4885,3 +4909,201 @@ index 5ffcf707e124a2001f305e6eb87558e173ab1ec9..b11610159c3ca5fd9a52cb29f7efd057
      printf("hid players: %d checks, %d failed\n", checks, fails);
      return fails != 0;
  }
+diff --git a/dm/tools/ips.py b/dm/tools/ips.py
+index 73bcf2ff4d9f613f0eafde77c01e453e0cb04f05..a2af473b6de5ecf9701c07622d7b161f8c5910d5 100644
+--- a/dm/tools/ips.py
++++ b/dm/tools/ips.py
+@@ -92,7 +92,7 @@ NSO_HEADER = 0x100   # sizeof(NsoHeader): what an exefs patch's offsets count in
+ # .pchtxt: the emulators' text form of an exefs patch (IPSwitch; yuzu/Eden ips_layer.cpp IPSwitchCompiler, Ryujinx IPSwitchPatcher), which they read from a
+ # mod's exefs/ folder beside its modules: '@nsobid-<build id>' names the module, '@flag offset_shift <n>' is added to every offset, and rows
+ # '<offset> <hex bytes>' or '<offset> "<text>"' after '@enabled' are written ('@disabled' ones are not) until '@stop'. '//' and '#' start comments.
+-_PCHTXT_ROW = re.compile(r'([0-9A-Fa-f]{1,8})\s+(?:"((?:[^"\\]|\\.)*)"|([0-9A-Fa-f]+))\s*(?://.*)?$')   # a comment may follow a row
++_PCHTXT_ROW = re.compile(r'(?:0[xX])?([0-9A-Fa-f]{1,8})\s+(?:"((?:[^"\\]|\\.)*)"|([0-9A-Fa-f]+(?:[ \t]+[0-9A-Fa-f]+)*))\s*(?://.*)?$')   # a comment may follow a row
+ _PCHTXT_ESC = {'a': b'\a', 'b': b'\b', 'f': b'\f', 'n': b'\n', 'r': b'\r', 't': b'\t', 'v': b'\v', '\\': b'\\', "'": b"'", '"': b'"', '?': b'?'}
+ 
+ 
+@@ -105,8 +105,9 @@ def _pchtxt_lines(text):
+ def pchtxt_build_id(text):
+     """The build ID a .pchtxt names ('@nsobid-<hex>', as written: patch_ips.stem_matches compares it as it does a file name), '' when it has none"""
+     for _, line in _pchtxt_lines(text):
+-        if line.startswith('@nsobid-'): return line[8:].strip()
+-        if line.startswith('@stop'): break
++        if line.lower().startswith('@stop'): break
++        m = re.fullmatch(r'(?:@nsobid(?:-|\s+)|@flag\s+nsobid\s+)([0-9a-f]+)\s*(?://.*)?', line, re.I)
++        if m: return m.group(1)
+     return ''
+ 
+ 
+@@ -116,17 +117,18 @@ def parse_pchtxt(text):
+     rather than a patch applied in part"""
+     shift, on, out = 0, False, []
+     for n, line in _pchtxt_lines(text):
+-        if line.startswith('@stop'): break
+-        if line.startswith('@flag offset_shift'):
++        directive = line.lower()
++        if directive.startswith('@stop'): break
++        if directive.startswith('@flag offset_shift'):
+             try: shift = int(line.split()[2], 0)
+             except (IndexError, ValueError): raise Error(f'line {n}: offset_shift has no number: {line!r}') from None
+-        elif line.startswith('@enabled'): on = True
+-        elif line.startswith('@disabled'): on = False
++        elif directive.startswith('@enabled'): on = True
++        elif directive.startswith('@disabled'): on = False
+         elif line.startswith('@') or not on: continue   # @nsobid, other flags; a disabled patch's rows
+         else:
+             m = _PCHTXT_ROW.match(line)
+-            if not m or m.group(3) is not None and len(m.group(3)) % 2: raise Error(f'line {n}: not a patch row (<offset> <hex bytes> or <offset> "<text>"): {line!r}')
+-            if m.group(2) is None: data = bytes.fromhex(m.group(3))
++            if not m or m.group(3) is not None and len(re.sub(r'\s+', '', m.group(3))) % 2: raise Error(f'line {n}: not a patch row (<offset> <hex bytes> or <offset> "<text>"): {line!r}')
++            if m.group(2) is None: data = bytes.fromhex(re.sub(r'\s+', '', m.group(3)))
+             else: data = re.sub(rb'\\(.)', lambda e: _PCHTXT_ESC.get(e.group(1).decode('latin-1'), e.group(1)), m.group(2).encode('utf-8'))
+             offset = int(m.group(1), 16) + shift
+             if offset < 0: raise Error(f'line {n}: offset {m.group(1)} with offset_shift {shift:#x} is before the module')
+diff --git a/dm/tools/patch_ips.py b/dm/tools/patch_ips.py
+index 4432dd83762ccbfe85ab4c56b2b4b151279984ad..70b735926d8c802ebbdd4176caf5fb13eabaa46c 100644
+--- a/dm/tools/patch_ips.py
++++ b/dm/tools/patch_ips.py
+@@ -60,10 +60,12 @@ def find_patches(patch_dir, build_id):
+     after '.ips' — a mod should never ship both for the same build, but if it does, the one meant for a build this large wins)"""
+     out = []
+     bid = bytes.fromhex(build_id) if isinstance(build_id, str) else build_id
++    paths = sorted(glob.glob(os.path.join(glob.escape(patch_dir), '*')))
+     for ext in ('.ips', '.ips32'):
+-        for path in sorted(glob.glob(os.path.join(glob.escape(patch_dir), '*' + ext))):
+-            stem = os.path.splitext(os.path.basename(path))[0]
+-            if stem_matches(stem, bid): out.append(path)
++        for path in paths:
++            stem, suffix = os.path.splitext(os.path.basename(path))
++            if suffix.lower() == ext and os.path.isfile(path) and stem_matches(stem, bid):
++                out.append(path)
+     # PEANUTS begin: a .pchtxt names its module inside ('@nsobid-'), whatever the file is called (often the game version): after the binary patches, by name
+     try: names = sorted(os.listdir(patch_dir))
+     except OSError: names = []
+@@ -78,6 +80,25 @@ def find_patches(patch_dir, build_id):
+     return out
+ 
+ 
++def unmatched_text_patch(patch_dirs, applied):
++    """First text patch belonging to a mod for which no version matched the selected game."""
++    def mod_root(path):
++        folder = os.path.dirname(os.path.normpath(path))
++        parent = os.path.dirname(folder)
++        if os.path.basename(folder) in ('exefs', 'exefs_patches'):
++            return parent
++        if os.path.basename(parent) == 'exefs_patches':
++            return os.path.dirname(parent)
++        return folder
++
++    ready = {mod_root(path) for path in applied}
++    for folder in dict.fromkeys(patch_dirs):
++        for path in sorted(glob.glob(os.path.join(glob.escape(folder), '*'))):
++            if path.lower().endswith('.pchtxt') and os.path.isfile(path) and mod_root(path) not in ready:
++                return path
++    return None
++
++
+ def patches_for(patch_dirs, build_id):
+     """find_patches() over every directory in patch_dirs, in order (a mod's priority order: the earliest
+     directory's patches apply first)"""
+@@ -87,7 +108,7 @@ def patches_for(patch_dirs, build_id):
+     return out
+ 
+ 
+-def apply_patches(image, patch_paths):
++def apply_patches(image, patch_paths, applied=None):
+     """mod.image (dm/tools/nso.py's Module.image: text+ro+data at their memory offsets, bss excluded) with every
+     patch file in patch_paths applied in order. A record's offset counts the NSO file's 0x100-byte header before the
+     image (ips.py's header comment), so image offset = record offset - 0x100, and what a record has inside the header
+@@ -99,8 +120,11 @@ def apply_patches(image, patch_paths):
+         try:
+             with open(path, 'rb') as f:
+                 data = f.read()
+-            if path.lower().endswith('.pchtxt'): data = ips.parse_pchtxt(data.decode('utf-8', errors='replace'))   # PEANUTS: its records, the same offsets as an IPS's
++            if path.lower().endswith('.pchtxt'):
++                data = ips.parse_pchtxt(data.decode('utf-8', errors='replace'))
++                if not data: continue
+             out = ips.apply(out, data, max_size=len(image), header=ips.NSO_HEADER)
++            if applied is not None: applied.add(path)
+         except ips.Error as e:
+             raise ips.Error(f'{path}: {e}') from None
+         except OSError as e:   # found a moment ago and gone or unreadable now (the mod deleted during its build): the same refusal, not a traceback
+diff --git a/dm/tools/tests/test_pack_android_mods.py b/dm/tools/tests/test_pack_android_mods.py
+index df8a0bc368c097cc8f351b3f9de2dc0ddf68ff67..2e47b1508a633b9fc44ca70216709dbee8074a38 100644
+--- a/dm/tools/tests/test_pack_android_mods.py
++++ b/dm/tools/tests/test_pack_android_mods.py
+@@ -15,7 +15,7 @@ REPO = Path(__file__).resolve().parents[3]
+ sys.path.insert(0, str(REPO / 'scripts'))
+ sys.path.insert(0, str(REPO / 'dm/tools'))
+ import pack_android as pa   # noqa: E402
+-import ips, nso   # noqa: E402  # PEANUTS(upstream-candidate): patch_ips is exercised through the packer.
++import ips, nso, patch_ips   # noqa: E402  # PEANUTS(upstream-candidate): patch_ips is exercised through the packer.
+ 
+ TEXT, RO, DATA = bytes(range(256)) * 20, b'read-only ' * 300, b'\x01\x02' * 0x900
+ 
+@@ -110,6 +110,26 @@ class ApplyModPatches(unittest.TestCase):
+                 pa.apply_mod_patches('main', src, [patches], out)
+ 
+ 
++    def test_aurora_text_patch_variants(self):
++        with tempfile.TemporaryDirectory() as d:
++            root = Path(d)
++            src = root / 'main'
++            src.write_bytes(make_nso(build_id=BUILD_ID))
++            wrong = root / 'FOV' / 'exefs_patches' / '1.0'
++            right = wrong.with_name('1.0.1')
++            wrong.mkdir(parents=True)
++            right.mkdir()
++            (wrong / 'fov.pchtxt').write_text('@nsobid-DEADBEEFDEADBEEF\n@enabled\n100 12\n')
++            (right / 'fov.pchtxt').write_text(f'@flag nsobid {BUILD_ID16}\n@enabled\n0x100 12 34\n')
++            applied = set()
++            got = pa.apply_mod_patches('main', src, [wrong], root, applied=applied)
++            self.assertEqual(got, src)
++            self.assertEqual(patch_ips.unmatched_text_patch([str(wrong)], applied), str(wrong / 'fov.pchtxt'))
++            got = pa.apply_mod_patches('main', src, [wrong, right], root, applied=applied)
++            self.assertEqual(nso.read(got).image[:2], b'\x12\x34')
++            self.assertIsNone(patch_ips.unmatched_text_patch([str(wrong), str(right)], applied))
++
++
+ class ModMemoryRows(unittest.TestCase):
+     """Which titles' builds with mods get a profile.bin of their own for mod_memory.tsv's numbers alone (a mod that adds no module)"""
+     def test_a_title_with_rows_and_one_without(self):
+diff --git a/scripts/pack_android.py b/scripts/pack_android.py
+index b66f7ce6efe637dcc852528beac509792cdb3d7e..f293f0e36be3f1f465a6dd4867e18151a566d15f 100755
+--- a/scripts/pack_android.py
++++ b/scripts/pack_android.py
+@@ -480,7 +480,7 @@ def merge_mod_modules(mods, srcs, modules_override, mod_exefs):
+     return out_mods, out_srcs
+ 
+ 
+-def apply_mod_patches(name, src, patch_dirs, out, changed=None):
++def apply_mod_patches(name, src, patch_dirs, out, changed=None, applied=None):
+     """src (a module's NSO path, stock or --mod-exefs-overridden) with name's exefs_patches applied (dm/tools/patch_ips.py's own IPS/IPS32 layer),
+     before the rewrite reads it - patch_nso.py's CUTS assert the module's original bytes and would otherwise abort on a mod's own edits. patch_dirs:
+     the directories to search for '<build id>.ips(32)' (patch_ips.stem_matches: Atmosphère's rule for the name), every enabled mod's patch sets in
+@@ -499,7 +499,7 @@ def apply_mod_patches(name, src, patch_dirs, out, changed=None):
+         print(f'mod: no exefs_patches for {name} build {build_id16} in {", ".join(str(d) for d in patch_dirs)}: unpatched', flush=True)
+         return src
+     try:
+-        image = patch_ips.apply_patches(mod.image, paths)
++        image = patch_ips.apply_patches(mod.image, paths, applied)
+     except ips_mod.Error as e:
+         raise Error(f'{name}: {e}') from None
+     dest_dir = out / '.mod-src' / name
+@@ -1397,10 +1397,15 @@ def main():
+         if lost := [m for m in mods if m not in srcs]: raise Error(f'--modules names {", ".join(lost)}, which neither the game nor a mod has')
+         if gone := [f'{m} ({p})' for m, p in mod_exefs.items() if not srcs[m].is_file()]:
+             raise Error(f'a mod\'s module is not there: {", ".join(gone)}. The mod was deleted or changed since the build was started: build with mods again')
+-        patched = {}
++        patched, applied_patches = {}, set()
+         for name, dirs in mod_patches_by_name.items():
+             if name not in mods: raise Error(f'--mod-patches {name}=...: {name} is not in the module list ({" ".join(mods)})')
+-            srcs[name] = apply_mod_patches(name, srcs[name], dirs, out, patched.setdefault(name, []))
++            srcs[name] = apply_mod_patches(name, srcs[name], dirs, out, patched.setdefault(name, []), applied_patches)
++        if mod_patches_by_name:
++            import patch_ips
++            dirs = [str(d) for group in mod_patches_by_name.values() for d in group]
++            if missing_text := patch_ips.unmatched_text_patch(dirs, applied_patches):
++                raise Error(f'{missing_text}: no enabled patch matches this game build; check the game version')
+         # the patches go onto the module before anything reads it for the rewrite, and the branches between modules are worked out from the patched code
+         xmod_files = cross_module(mods, srcs, set(mod_exefs), patched, out) if mod_exefs or mod_patches_by_name else {}
+         # PEANUTS end

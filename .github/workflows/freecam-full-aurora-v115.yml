@@ -157,6 +157,7 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/mod-tests"
           "$RUNNER_TEMP/mod-tests/bin/python" -m pip --disable-pip-version-check install lz4
           "$RUNNER_TEMP/mod-tests/bin/python" dm/tools/tests/test_pack_android_mods.py -v
+          "$RUNNER_TEMP/mod-tests/bin/python" dm/tools/tests/test_patch_ips.py -v
           python3 -m unittest discover -s peanuts/tests -p 'test_mod*.py' -v
 
       - name: Android SDK
